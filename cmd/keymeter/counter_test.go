@@ -29,3 +29,30 @@ func TestCounter(t *testing.T) {
 		t.Fatal("counter overflow")
 	}
 }
+
+func TestCounterChord(t *testing.T) {
+	for _, prefix := range []uint16{0, 2} { // Left and right Ctrl use the same scan code.
+		c := counter{down: make(map[key]struct{})}
+		ctrl := key{device: 1, scan: 0x1d, prefix: prefix}
+		r := key{device: 1, scan: 0x13}
+
+		c.input(ctrl, false)
+		c.input(r, false)
+		c.input(r, false)
+		if c.total != 2 {
+			t.Errorf("Ctrl prefix %d: Ctrl+R with an R repeat counted %d, want 2", prefix, c.total)
+		}
+		c.input(r, true)
+		c.input(r, false)
+		if c.total != 3 {
+			t.Errorf("Ctrl prefix %d: second R while Ctrl is held counted %d total, want 3", prefix, c.total)
+		}
+		c.input(r, true)
+		c.input(ctrl, true)
+		c.input(ctrl, false)
+		c.input(r, false)
+		if c.total != 5 {
+			t.Errorf("Ctrl prefix %d: second complete chord counted %d total, want 5", prefix, c.total)
+		}
+	}
+}
