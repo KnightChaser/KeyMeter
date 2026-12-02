@@ -27,7 +27,7 @@ func formatCount(total uint64) string {
 	return formatted.String()
 }
 
-func render(window uintptr, total uint64) error {
+func render(window uintptr, text string) error {
 	var area rect
 	if _, err := checked(user.NewProc("SystemParametersInfoW"), 0x30, 0, uintptr(unsafe.Pointer(&area)), 0); err != nil {
 		return err
@@ -58,7 +58,6 @@ func render(window uintptr, total uint64) error {
 	}
 	defer selectObject.Call(dc, oldFont)
 
-	text := formatCount(total)
 	chars := wide(text)
 	var extent point
 	if _, err := checked(gdi.NewProc("GetTextExtentPoint32W"), dc, uintptr(unsafe.Pointer(chars)), uintptr(len(text)), uintptr(unsafe.Pointer(&extent))); err != nil {

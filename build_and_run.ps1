@@ -1,3 +1,5 @@
+param([switch]$Diagnostics)
+
 $ErrorActionPreference = 'Stop'
 
 $originalPath = $env:Path
@@ -33,7 +35,14 @@ try {
         throw "go build failed (exit $LASTEXITCODE). If KeyMeter is running, quit it before rebuilding."
     }
 
-    Start-Process -FilePath (Join-Path $PSScriptRoot 'KeyMeter.exe') -WorkingDirectory $PSScriptRoot
+    $launch = @{
+        FilePath = Join-Path $PSScriptRoot 'KeyMeter.exe'
+        WorkingDirectory = $PSScriptRoot
+    }
+    if ($Diagnostics) {
+        $launch.ArgumentList = '--diagnostics'
+    }
+    Start-Process @launch
 } finally {
     $env:Path = $originalPath
     $env:CGO_ENABLED = $originalCgo

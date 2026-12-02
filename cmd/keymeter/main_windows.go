@@ -67,6 +67,8 @@ type app struct {
 	dirty, saveFailed, closing bool
 	sessionRegistered          bool
 	failure                    error
+	diagnostics                bool
+	rawPresses, countedPresses uint64
 }
 
 var defWindowProc = user.NewProc("DefWindowProcW")
@@ -78,7 +80,19 @@ func (a *app) raw(lparam uintptr) {
 	size := uint32(unsafe.Sizeof(input))
 	n, _, _ := readRawInput.Call(lparam, 0x10000003, uintptr(unsafe.Pointer(&input)), uintptr(unsafe.Pointer(&size)), unsafe.Offsetof(input.scan))
 	const keyboardBytes = unsafe.Offsetof(input.extra) + unsafe.Sizeof(input.extra)
-	if n < keyboardBytes || n > unsafe.Sizeof(input) || input.kind != 1 || input.scan == 0xFF || input.virtualKey == 0xFF {
+	if n < keyboardBytes || n > unsafe.Sizeof(input) || input.kind != 1 {
+		return
+	}
+	a.handleKeyboard(input)
+}
+
+func (a *app) handleKeyboard(input rawKeyboard) {
+	released := input.flags&1 != 0
+	if a.diagnostics && !released {
+		a.rawPresses++
+		a.dirty = true
+	}
+	if input.scan == 0xFF || input.virtualKey == 0xFF {
 		return
 	}
 	k := key{device: input.device, scan: input.scan, prefix: input.flags & 6}
@@ -88,7 +102,10 @@ func (a *app) raw(lparam uintptr) {
 			return
 		}
 	}
-	if a.count.input(k, input.flags&1 != 0) {
+	if a.count.input(k, released) {
+		if a.diagnostics {
+			a.countedPresses++
+		}
 		a.store.desired.Store(a.count.total)
 		a.dirty = true
 		// The legacy Pause sequence has no corresponding break event.
@@ -96,6 +113,13 @@ func (a *app) raw(lparam uintptr) {
 			delete(a.count.down, k)
 		}
 	}
+}
+
+func (a *app) overlayText() string {
+	if a.diagnostics {
+		return "Raw " + formatCount(a.rawPresses) + "  |  Counted " + formatCount(a.countedPresses)
+	}
+	return formatCount(a.count.total)
 }
 
 func (a *app) windowProc(window, msg, wparam, lparam uintptr) uintptr {
@@ -125,7 +149,7 @@ func (a *app) windowProc(window, msg, wparam, lparam uintptr) uintptr {
 		}
 		if a.dirty {
 			a.dirty = false
-			if err := render(window, a.count.total); err != nil {
+			if err := render(window, a.overlayText()); err != nil {
 				a.failure = err
 				a.exit(window)
 				return 0
@@ -175,7 +199,7 @@ func notice(window uintptr, message string, icon uintptr) {
 	user.NewProc("MessageBoxW").Call(window, uintptr(unsafe.Pointer(wide(message))), uintptr(unsafe.Pointer(wide("KeyMeter"))), icon)
 }
 
-func run() (err error) {
+func run(diagnostics bool) (err error) {
 	local := os.Getenv("LOCALAPPDATA")
 	if !filepath.IsAbs(local) {
 		return errors.New("LOCALAPPDATA must be an absolute path")
@@ -188,7 +212,7 @@ func run() (err error) {
 		return err
 	}
 	recovered := s.repair
-	a := app{store: s, count: counter{total: s.last, down: make(map[key]struct{})}}
+	a := app{store: s, count: counter{total: s.last, down: make(map[key]struct{})}, diagnostics: diagnostics}
 	go s.run()
 	defer func() { err = errors.Join(err, s.close()) }()
 
@@ -220,7 +244,7 @@ func run() (err error) {
 	if _, err := checked(user.NewProc("RegisterRawInputDevices"), uintptr(unsafe.Pointer(&device)), 1, unsafe.Sizeof(device)); err != nil {
 		return err
 	}
-	if err := render(a.window, a.count.total); err != nil {
+	if err := render(a.window, a.overlayText()); err != nil {
 		return err
 	}
 	if _, err := checked(user.NewProc("SetTimer"), a.window, 1, 80, 0); err != nil {
@@ -262,11 +286,12 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) != 1 {
-		notice(0, "Usage: KeyMeter.exe [--quit]", 0x30)
+	diagnostics := len(os.Args) == 2 && os.Args[1] == "--diagnostics"
+	if len(os.Args) != 1 && !diagnostics {
+		notice(0, "Usage: KeyMeter.exe [--diagnostics | --quit]", 0x30)
 		os.Exit(2)
 	}
-	if err := run(); err != nil {
+	if err := run(diagnostics); err != nil {
 		notice(0, err.Error(), 0x10)
 		os.Exit(1)
 	}
