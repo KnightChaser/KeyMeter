@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -62,15 +63,17 @@ type rawKeyboard struct {
 
 type app struct {
 	window                              uintptr
-	count                               counter
+	rawCounter                          counter
+	rawActivity, total, initialTotal    uint64
+	router                              inputRouter
 	store                               *store
 	dirty, saveFailed, closing          bool
 	sessionRegistered                   bool
 	failure                             error
 	diagnostics                         bool
-	rawPresses, countedPresses          uint64
+	rawPresses                          uint64
 	rawMessages, readErrors, invalidRaw uint64
-	hook                                *diagnosticHook
+	hook                                *keyboardHook
 	hookPresses                         uint64
 }
 
@@ -122,26 +125,80 @@ func (a *app) handleKeyboard(input rawKeyboard) {
 			return
 		}
 	}
-	if a.count.input(k, released) {
-		if a.diagnostics {
-			a.countedPresses++
-		}
-		a.store.desired.Store(a.count.total)
-		a.dirty = true
+	a.rawActivity++
+	if a.rawCounter.input(k, released) {
 		// The legacy Pause sequence has no corresponding break event.
 		if input.virtualKey == 0x13 && k.prefix == 4 {
-			delete(a.count.down, k)
+			delete(a.rawCounter.down, k)
 		}
+	}
+}
+
+func (a *app) inputSnapshot() (inputSample, bool) {
+	s := inputSample{rawTotal: a.rawCounter.total, rawActivity: a.rawActivity, rawHeld: len(a.rawCounter.down)}
+	if a.hook == nil {
+		return s, true
+	}
+	var ok bool
+	s.hook, ok = a.hook.sample()
+	return s, ok
+}
+
+func (a *app) addCount(delta uint64) {
+	if delta > math.MaxUint64-a.total {
+		delta = math.MaxUint64 - a.total
+	}
+	if delta != 0 {
+		a.total += delta
+		a.store.desired.Store(a.total)
+		a.dirty = true
+	}
+}
+
+func (a *app) refreshInput(now time.Time) {
+	if a.hook != nil && a.diagnostics {
+		if presses := a.hook.presses.Load(); presses != a.hookPresses {
+			a.hookPresses = presses
+			a.dirty = true
+		}
+	}
+	s, ok := a.inputSnapshot()
+	if !ok {
+		return
+	}
+	useHook := a.router.useHook
+	delta, retry := a.router.update(now, s)
+	a.addCount(delta)
+	if useHook != a.router.useHook {
+		a.dirty = true
+	}
+	if retry && a.hook != nil {
+		a.hook.reinstall()
+	}
+}
+
+func (a *app) resetHookState() {
+	a.router.clearEvidence()
+	if a.hook != nil {
+		a.hook.reset.Add(1)
 	}
 }
 
 func (a *app) overlayText() string {
 	if a.diagnostics {
+		source := "Raw Input"
+		if a.router.useHook {
+			source = "Hook"
+		}
 		return "WM_INPUT " + formatCount(a.rawMessages) + "  |  Read errors " + formatCount(a.readErrors) +
 			"  |  Format " + formatCount(a.invalidRaw) + "\nRaw " + formatCount(a.rawPresses) +
-			"  |  Hook " + formatCount(a.hookPresses) + "  |  Counted " + formatCount(a.countedPresses)
+			"  |  Hook " + formatCount(a.hookPresses) + "  |  Counted " + formatCount(a.total-a.initialTotal) +
+			"\nSource: " + source
 	}
-	return formatCount(a.count.total)
+	if !a.router.useHook {
+		return formatCount(a.total) + "\nRaw Input fallback"
+	}
+	return formatCount(a.total)
 }
 
 func (a *app) windowProc(window, msg, wparam, lparam uintptr) uintptr {
@@ -153,15 +210,18 @@ func (a *app) windowProc(window, msg, wparam, lparam uintptr) uintptr {
 		// Windows releases foreground Raw Input resources in DefWindowProcW.
 	case wmInputDeviceChange:
 		if wparam == 2 {
-			a.count.removeDevice(lparam)
+			a.rawCounter.removeDevice(lparam)
+			a.resetHookState()
 		}
 	case wmSessionChange:
 		if wparam == 7 || wparam == 8 {
-			clear(a.count.down)
+			clear(a.rawCounter.down)
+			a.resetHookState()
 		}
 	case wmPowerBroadcast:
 		if wparam == 4 || wparam == 18 {
-			clear(a.count.down)
+			clear(a.rawCounter.down)
+			a.resetHookState()
 		}
 	case wmDisplayChange, wmSettingChange, wmDPIChanged:
 		a.dirty = true
@@ -169,12 +229,8 @@ func (a *app) windowProc(window, msg, wparam, lparam uintptr) uintptr {
 		if a.closing {
 			return 0
 		}
-		if a.hook != nil {
-			if presses := a.hook.presses.Load(); presses != a.hookPresses {
-				a.hookPresses = presses
-				a.dirty = true
-			}
-		}
+		wasFull := a.total == math.MaxUint64
+		a.refreshInput(time.Now())
 		if a.dirty {
 			a.dirty = false
 			if err := render(window, a.overlayText()); err != nil {
@@ -182,7 +238,7 @@ func (a *app) windowProc(window, msg, wparam, lparam uintptr) uintptr {
 				a.exit(window)
 				return 0
 			}
-			if a.count.total == math.MaxUint64 {
+			if !wasFull && a.total == math.MaxUint64 {
 				notice(window, "The counter has reached its maximum value.", 0x30)
 			}
 		}
@@ -216,7 +272,17 @@ func (a *app) windowProc(window, msg, wparam, lparam uintptr) uintptr {
 }
 
 func (a *app) exit(window uintptr) {
+	if a.closing {
+		return
+	}
 	a.closing = true
+	if a.hook != nil {
+		a.failure = errors.Join(a.failure, a.hook.close())
+	}
+	// Stop the producer before taking the last authoritative snapshot.
+	if s, ok := a.inputSnapshot(); ok {
+		a.addCount(a.router.delta(s))
+	}
 	if _, err := checked(user.NewProc("DestroyWindow"), window); err != nil {
 		a.failure = errors.Join(a.failure, err)
 		user.NewProc("PostQuitMessage").Call(1)
@@ -240,7 +306,7 @@ func run(diagnostics bool) (err error) {
 		return err
 	}
 	recovered := s.repair
-	a := app{store: s, count: counter{total: s.last, down: make(map[key]struct{})}, diagnostics: diagnostics}
+	a := app{store: s, rawCounter: counter{down: make(map[key]struct{})}, total: s.last, initialTotal: s.last, diagnostics: diagnostics}
 	go s.run()
 	defer func() { err = errors.Join(err, s.close()) }()
 
@@ -261,6 +327,7 @@ func run(diagnostics bool) (err error) {
 	defer func() {
 		if !a.closing {
 			a.exit(a.window)
+			err = errors.Join(err, a.failure)
 		}
 	}()
 
@@ -272,13 +339,10 @@ func run(diagnostics bool) (err error) {
 	if _, err := checked(user.NewProc("RegisterRawInputDevices"), uintptr(unsafe.Pointer(&device)), 1, unsafe.Sizeof(device)); err != nil {
 		return err
 	}
-	if diagnostics {
-		hook, hookErr := startDiagnosticHook()
-		if hookErr != nil {
-			return fmt.Errorf("start diagnostic keyboard hook: %w", hookErr)
-		}
+	if hook, hookErr := startKeyboardHook(diagnostics); hookErr == nil {
 		a.hook = hook
-		defer func() { err = errors.Join(err, hook.close()) }()
+		a.router.useHook = hook.installed.Load()
+		a.router.nextRetry = time.Now().Add(hookRetryInterval)
 	}
 	if err := render(a.window, a.overlayText()); err != nil {
 		return err
@@ -290,7 +354,7 @@ func run(diagnostics bool) (err error) {
 	if recovered {
 		notice(a.window, "The previous count was recovered from the backup.", 0x30)
 	}
-	if a.count.total == math.MaxUint64 {
+	if a.total == math.MaxUint64 {
 		notice(a.window, "The counter has reached its maximum value.", 0x30)
 	}
 	getMessage := user.NewProc("GetMessageW")
