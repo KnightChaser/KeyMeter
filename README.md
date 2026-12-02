@@ -11,6 +11,12 @@ KeyMeter는 Windows 11에서 키 누름 횟수를 누적하고 작은 오버레�
 Windows 11 x64와 Go 1.27 이상이 필요합니다. 저장소 루트에서 PowerShell 명령을 실행합니다.
 
 ```powershell
+.\build.ps1
+```
+
+스크립트는 테스트와 정적 검사를 통과하면 Windows x64 실행 파일을 빌드하고 실행합니다. 다시 빌드하기 전에 실행 중인 KeyMeter를 종료합니다. 개별 명령은 다음과 같습니다.
+
+```powershell
 $env:CGO_ENABLED = '0'
 go test ./...
 go vet ./...
