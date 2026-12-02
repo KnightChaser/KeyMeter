@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -34,6 +35,7 @@ const (
 	setApply
 	setOK
 	setCancel
+	setStartup
 )
 
 var (
@@ -51,6 +53,7 @@ type settingsWindow struct {
 	monitorIDs             []string
 	fontName               string
 	filling                bool
+	startupAvailable       bool
 }
 
 func (a *app) showSettings() error {
@@ -77,7 +80,7 @@ func (a *app) showSettings() error {
 	screen := pickMonitor(list, "")
 	dpi := screen.dpi()
 	const style = 0x00ca0000 // Caption, system menu, minimize box.
-	bounds := rect{right: scaleDIP(550, dpi), bottom: scaleDIP(418, dpi)}
+	bounds := rect{right: scaleDIP(550, dpi), bottom: scaleDIP(446, dpi)}
 	if _, err := checked(user.NewProc("AdjustWindowRectExForDpi"), uintptr(unsafe.Pointer(&bounds)), style, 0, 0, dpi); err != nil {
 		return err
 	}
@@ -100,6 +103,15 @@ func (a *app) showSettings() error {
 		return err
 	}
 	s.fill(a.applied, list)
+	command, startupErr := readStartup(runKey)
+	s.startupAvailable = startupErr == nil
+	if command != "" {
+		sendControl.Call(s.controls[setStartup], 0xf1, 1, 0)
+	}
+	if startupErr != nil {
+		s.setText(setStartup, "Windows startup registration unavailable")
+		user.NewProc("EnableWindow").Call(s.controls[setStartup], 0)
+	}
 	user.NewProc("ShowWindow").Call(window, 5)
 	user.NewProc("SetForegroundWindow").Call(window)
 	user.NewProc("SetFocus").Call(s.controls[setFont])
@@ -140,11 +152,12 @@ func (s *settingsWindow) build() error {
 		{0, "STATIC", "Anchor", 280, 294, 100, 22, 0}, {setAnchor, "COMBOBOX", "", 385, 289, 144, 145, combo},
 		{0, "STATIC", "Margin X", 20, 327, 138, 22, 0}, {setMarginX, "EDIT", "", 160, 322, 80, 26, edit},
 		{0, "STATIC", "Margin Y", 280, 327, 100, 22, 0}, {setMarginY, "EDIT", "", 385, 322, 144, 26, edit},
-		{0, "STATIC", "Changes preview on the overlay. Layout dimensions use DIPs.", 20, 356, 510, 22, 0},
-		{setDefaults, "BUTTON", "Restore defaults", 20, 381, 135, 28, button},
-		{setApply, "BUTTON", "Apply", 270, 381, 80, 28, button},
-		{setOK, "BUTTON", "OK", 358, 381, 80, 28, button | 1},
-		{setCancel, "BUTTON", "Cancel", 446, 381, 83, 28, button},
+		{setStartup, "BUTTON", "Start KeyMeter when I sign in to Windows", 20, 351, 509, 24, check},
+		{0, "STATIC", "Changes preview on the overlay. Layout dimensions use DIPs.", 20, 383, 510, 22, 0},
+		{setDefaults, "BUTTON", "Restore defaults", 20, 408, 135, 28, button},
+		{setApply, "BUTTON", "Apply", 270, 408, 80, 28, button},
+		{setOK, "BUTTON", "OK", 358, 408, 80, 28, button | 1},
+		{setCancel, "BUTTON", "Cancel", 446, 408, 83, 28, button},
 	}
 	for _, spec := range items {
 		ex := uintptr(0)
@@ -364,7 +377,7 @@ func (a *app) settingsProc(window, msg, wparam, lparam uintptr) uintptr {
 			case setApply, setOK, 1:
 				p, err := s.read()
 				if err == nil {
-					err = writeJSON(a.preferencesPath, p)
+					err = a.saveSettings(p, s)
 				}
 				if err != nil {
 					notice(window, "Could not apply settings.\n\n"+err.Error(), 0x30)
@@ -402,4 +415,34 @@ func (a *app) settingsProc(window, msg, wparam, lparam uintptr) uintptr {
 	}
 	result, _, _ := defWindowProc.Call(window, msg, wparam, lparam)
 	return result
+}
+
+func (a *app) saveSettings(p preferences, s *settingsWindow) error {
+	if !s.startupAvailable {
+		return writeJSON(a.preferencesPath, p)
+	}
+	before, err := readStartup(runKey)
+	if err != nil {
+		return err
+	}
+	after := ""
+	if s.checked(setStartup) {
+		after, err = startupCommand()
+		if err != nil {
+			return err
+		}
+	}
+	if before == after {
+		return writeJSON(a.preferencesPath, p)
+	}
+	if err := writeStartup(runKey, after); err != nil {
+		return err
+	}
+	if err := writeJSON(a.preferencesPath, p); err != nil {
+		if rollbackErr := writeStartup(runKey, before); rollbackErr != nil {
+			return errors.Join(err, fmt.Errorf("restore previous startup setting: %w", rollbackErr))
+		}
+		return err
+	}
+	return nil
 }
