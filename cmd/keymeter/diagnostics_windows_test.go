@@ -7,7 +7,7 @@ import (
 
 func TestDiagnosticsCountsRawPressesBeforeFiltering(t *testing.T) {
 	s := &store{}
-	a := app{store: s, diagnostics: true, total: 42, initialTotal: 42, rawCounter: counter{down: make(map[key]struct{})}}
+	a := app{store: s, diagnostics: true, total: 42, rawCounter: counter{down: make(map[key]struct{})}}
 	if got := a.overlayText(); got != "WM_INPUT 0  |  Read errors 0  |  Format 0\nRaw 0  |  Hook 0  |  Counted 0\nSource: Raw Input" {
 		t.Fatalf("initial display = %q", got)
 	}
@@ -59,7 +59,7 @@ func TestHookPressesUpdateLifetimeWhileRawInputStandsBy(t *testing.T) {
 	h.installed.Store(true)
 	a := app{
 		store: &store{}, diagnostics: true, hook: h, router: inputRouter{useHook: true},
-		total: 42, initialTotal: 42, rawCounter: counter{down: make(map[key]struct{})},
+		total: 42, rawCounter: counter{down: make(map[key]struct{})},
 	}
 	keys := hookKeys{}
 	var epoch uint32

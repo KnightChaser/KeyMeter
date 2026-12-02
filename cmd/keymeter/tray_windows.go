@@ -14,6 +14,8 @@ const (
 	trayPause    = 2
 	trayExit     = 3
 	traySettings = 4
+	trayExport   = 5
+	trayImport   = 6
 )
 
 type notifyIconData struct {
@@ -123,7 +125,8 @@ func (a *app) trayMenu(pos point) (uintptr, error) {
 	for _, item := range []struct {
 		id    uintptr
 		label string
-	}{{traySettings, "Settings…"}, {trayOverlay, visibility}, {trayPause, counting}, {trayExit, "Exit KeyMeter"}} {
+	}{{traySettings, "Settings…"}, {trayOverlay, visibility}, {trayPause, counting},
+		{trayExport, "Export backup…"}, {trayImport, "Import backup…"}, {trayExit, "Exit KeyMeter"}} {
 		if _, err := checked(appendMenu, menu, 0, item.id, uintptr(unsafe.Pointer(wide(item.label)))); err != nil {
 			return 0, err
 		}
@@ -138,6 +141,9 @@ func (a *app) trayMenu(pos point) (uintptr, error) {
 func (a *app) trayCommand(command uintptr) {
 	switch command {
 	case traySettings:
+		if a.backupBusy || a.store.restorePending.Load() {
+			return
+		}
 		if err := a.showSettings(); err != nil {
 			notice(a.window, err.Error(), 0x30)
 		}
@@ -151,6 +157,8 @@ func (a *app) trayCommand(command uintptr) {
 	case trayPause:
 		a.pauseRequested = !a.paused
 		a.refreshInput(time.Now())
+	case trayExport, trayImport:
+		a.manageBackup(command == trayExport)
 	case trayExit:
 		a.exit(a.window)
 		return

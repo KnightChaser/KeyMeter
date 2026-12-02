@@ -18,14 +18,27 @@ type diskState struct {
 }
 
 type store struct {
-	path          string
-	lock          syscall.Handle
-	last          uint64
-	valid, repair bool
-	desired       atomic.Uint64
-	stop, stopped chan struct{}
-	result        chan error
-	final         error
+	path           string
+	lock           syscall.Handle
+	last           uint64
+	valid, repair  bool
+	desired        atomic.Uint64
+	stop, stopped  chan struct{}
+	result         chan error
+	final          error
+	restores       chan restoreRequest
+	pending        *backup
+	restorePending atomic.Bool
+}
+
+type restoreRequest struct {
+	current, next backup
+	result        chan restoreResult
+}
+
+type restoreResult struct {
+	accepted bool
+	err      error
 }
 
 func readCount(path string) (uint64, error) {
@@ -56,6 +69,16 @@ func openStore(dir string) (*store, error) {
 	s := &store{
 		path: filepath.Join(dir, "state.json"), lock: lock,
 		stop: make(chan struct{}), stopped: make(chan struct{}), result: make(chan error, 1),
+		restores: make(chan restoreRequest),
+	}
+	if pending, err := readBackup(filepath.Join(dir, "restore.pending.json")); err == nil {
+		if err := s.finishRestore(pending); err != nil {
+			syscall.CloseHandle(lock)
+			return nil, fmt.Errorf("complete pending backup restore: %w", err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		syscall.CloseHandle(lock)
+		return nil, fmt.Errorf("read pending backup restore: %w", err)
 	}
 	s.last, err = readCount(s.path)
 	if err == nil {
@@ -99,6 +122,14 @@ func writeJSON(path string, value any) error {
 }
 
 func (s *store) flush() error {
+	if s.pending != nil {
+		if err := s.finishRestore(*s.pending); err != nil {
+			return err
+		}
+		s.last, s.valid, s.repair = *s.pending.Count, true, false
+		s.pending = nil
+		s.restorePending.Store(false)
+	}
 	total := s.desired.Load()
 	if total == s.last && !s.repair {
 		return nil
@@ -115,12 +146,49 @@ func (s *store) flush() error {
 	return nil
 }
 
+func (s *store) finishRestore(next backup) error {
+	dir := filepath.Dir(s.path)
+	if err := writeCount(s.path, *next.Count); err != nil {
+		return err
+	}
+	if err := writeJSON(filepath.Join(dir, "config.json"), next.Settings); err != nil {
+		return err
+	}
+	return os.Remove(filepath.Join(dir, "restore.pending.json"))
+}
+
+func (s *store) beginRestore(current, next backup) restoreResult {
+	dir := filepath.Dir(s.path)
+	if s.pending != nil {
+		return restoreResult{err: errors.New("a previous restore is still pending")}
+	}
+	if err := writeJSON(filepath.Join(dir, "pre-import.json"), current); err != nil {
+		return restoreResult{err: fmt.Errorf("save pre-import backup: %w", err)}
+	}
+	if err := writeJSON(filepath.Join(dir, "restore.pending.json"), next); err != nil {
+		return restoreResult{err: fmt.Errorf("record pending restore: %w", err)}
+	}
+	s.pending = &next
+	s.restorePending.Store(true)
+	s.desired.Store(*next.Count)
+	return restoreResult{accepted: true, err: s.flush()}
+}
+
+func (s *store) restore(current, next backup) (bool, error) {
+	r := restoreRequest{current: current, next: next, result: make(chan restoreResult, 1)}
+	s.restores <- r
+	result := <-r.result
+	return result.accepted, result.err
+}
+
 func (s *store) run() {
 	defer close(s.stopped)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
 		select {
+		case r := <-s.restores:
+			r.result <- s.beginRestore(r.current, r.next)
 		case <-ticker.C:
 			err := s.flush()
 			select {

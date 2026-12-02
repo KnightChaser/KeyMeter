@@ -64,7 +64,8 @@ type rawKeyboard struct {
 type app struct {
 	window                                uintptr
 	rawCounter                            counter
-	rawActivity, total, initialTotal      uint64
+	rawActivity, total, sessionCount      uint64
+	backupBusy, importing                 bool
 	router                                inputRouter
 	store                                 *store
 	dirty, saveFailed, closing            bool
@@ -153,7 +154,7 @@ func (a *app) inputSnapshot() (inputSample, bool) {
 }
 
 func (a *app) addCount(delta uint64) {
-	if a.paused {
+	if a.paused || a.importing {
 		return
 	}
 	if delta > math.MaxUint64-a.total {
@@ -161,6 +162,7 @@ func (a *app) addCount(delta uint64) {
 	}
 	if delta != 0 {
 		a.total += delta
+		a.sessionCount += min(delta, math.MaxUint64-a.sessionCount)
 		a.store.desired.Store(a.total)
 		a.dirty = true
 	}
@@ -204,7 +206,7 @@ func (a *app) overlayText() string {
 		}
 		return "WM_INPUT " + formatCount(a.rawMessages) + "  |  Read errors " + formatCount(a.readErrors) +
 			"  |  Format " + formatCount(a.invalidRaw) + "\nRaw " + formatCount(a.rawPresses) +
-			"  |  Hook " + formatCount(a.hookPresses) + "  |  Counted " + formatCount(a.total-a.initialTotal) +
+			"  |  Hook " + formatCount(a.hookPresses) + "  |  Counted " + formatCount(a.sessionCount) +
 			"\nSource: " + source
 	}
 	count := formatCount(a.total)
@@ -241,7 +243,7 @@ func (a *app) windowProc(window, msg, wparam, lparam uintptr) uintptr {
 	}
 	switch msg {
 	case 0x0111: // WM_COMMAND from the tray menu.
-		if !a.closing && wparam >= trayOverlay && wparam <= traySettings && lparam == 0 {
+		if !a.closing && wparam >= trayOverlay && wparam <= trayImport && lparam == 0 {
 			a.trayCommand(wparam)
 			return 0
 		}
@@ -384,7 +386,7 @@ func run(diagnostics bool) (err error) {
 		return err
 	}
 	recovered := s.repair
-	a := app{store: s, rawCounter: counter{down: make(map[key]struct{})}, total: s.last, initialTotal: s.last, diagnostics: diagnostics}
+	a := app{store: s, rawCounter: counter{down: make(map[key]struct{})}, total: s.last, diagnostics: diagnostics}
 	go s.run()
 	defer func() { err = errors.Join(err, s.close()) }()
 	a.preferencesPath = filepath.Join(local, "KeyMeter", "config.json")
