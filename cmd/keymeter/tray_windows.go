@@ -47,7 +47,13 @@ func newTray(window uintptr) (trayIcon, error) {
 	if err != nil {
 		return trayIcon{}, err
 	}
-	icon, err := checked(user.NewProc("LoadIconW"), 0, 32512) // Shared IDI_APPLICATION.
+	instance, err := checked(kernel.NewProc("GetModuleHandleW"), 0)
+	if err != nil {
+		return trayIcon{}, err
+	}
+	width, _, _ := user.NewProc("GetSystemMetrics").Call(49)
+	height, _, _ := user.NewProc("GetSystemMetrics").Call(50)
+	icon, err := checked(user.NewProc("LoadImageW"), instance, 101, 1, width, height, 0x8000)
 	if err != nil {
 		return trayIcon{}, err
 	}
