@@ -62,19 +62,21 @@ type rawKeyboard struct {
 }
 
 type app struct {
-	window                              uintptr
-	rawCounter                          counter
-	rawActivity, total, initialTotal    uint64
-	router                              inputRouter
-	store                               *store
-	dirty, saveFailed, closing          bool
-	sessionRegistered                   bool
-	failure                             error
-	diagnostics                         bool
-	rawPresses                          uint64
-	rawMessages, readErrors, invalidRaw uint64
-	hook                                *keyboardHook
-	hookPresses                         uint64
+	window                                uintptr
+	rawCounter                            counter
+	rawActivity, total, initialTotal      uint64
+	router                                inputRouter
+	store                                 *store
+	dirty, saveFailed, closing            bool
+	sessionRegistered                     bool
+	failure                               error
+	diagnostics                           bool
+	rawPresses                            uint64
+	rawMessages, readErrors, invalidRaw   uint64
+	hook                                  *keyboardHook
+	hookPresses                           uint64
+	tray                                  trayIcon
+	overlayHidden, paused, pauseRequested bool
 }
 
 var defWindowProc = user.NewProc("DefWindowProcW")
@@ -145,6 +147,9 @@ func (a *app) inputSnapshot() (inputSample, bool) {
 }
 
 func (a *app) addCount(delta uint64) {
+	if a.paused {
+		return
+	}
 	if delta > math.MaxUint64-a.total {
 		delta = math.MaxUint64 - a.total
 	}
@@ -169,6 +174,7 @@ func (a *app) refreshInput(now time.Time) {
 	useHook := a.router.useHook
 	delta, retry := a.router.update(now, s)
 	a.addCount(delta)
+	a.paused = a.pauseRequested
 	if useHook != a.router.useHook {
 		a.dirty = true
 	}
@@ -202,7 +208,28 @@ func (a *app) overlayText() string {
 }
 
 func (a *app) windowProc(window, msg, wparam, lparam uintptr) uintptr {
+	if a.tray.taskbarCreated != 0 && msg == a.tray.taskbarCreated && !a.closing {
+		a.tray.registered = false
+		a.tray.nextUpdate = time.Time{}
+		a.tray.update(time.Now(), a.trayTip())
+		return 0
+	}
 	switch msg {
+	case wmTray:
+		const wmContextMenu = 0x007b
+		if !a.closing && a.tray.registered && uint16(lparam) == wmContextMenu && uint16(lparam>>16) == 1 {
+			pos := point{int32(int16(wparam)), int32(int16(wparam >> 16))}
+			if pos.x == -1 && pos.y == -1 {
+				user.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&pos)))
+			}
+			command, err := a.trayMenu(pos)
+			if err != nil {
+				notice(window, err.Error(), 0x30)
+			} else if command != 0 {
+				a.trayCommand(command)
+			}
+		}
+		return 0
 	case wmInput:
 		if !a.closing {
 			a.raw(lparam)
@@ -230,17 +257,21 @@ func (a *app) windowProc(window, msg, wparam, lparam uintptr) uintptr {
 			return 0
 		}
 		wasFull := a.total == math.MaxUint64
-		a.refreshInput(time.Now())
-		if a.dirty {
+		now := time.Now()
+		a.refreshInput(now)
+		if !now.Before(a.tray.nextUpdate) {
+			a.tray.update(now, a.trayTip())
+		}
+		if a.dirty && !a.overlayHidden {
 			a.dirty = false
 			if err := render(window, a.overlayText()); err != nil {
 				a.failure = err
 				a.exit(window)
 				return 0
 			}
-			if !wasFull && a.total == math.MaxUint64 {
-				notice(window, "The counter has reached its maximum value.", 0x30)
-			}
+		}
+		if !wasFull && a.total == math.MaxUint64 {
+			notice(window, "The counter has reached its maximum value.", 0x30)
 		}
 		select {
 		case err := <-a.store.result:
@@ -276,6 +307,9 @@ func (a *app) exit(window uintptr) {
 		return
 	}
 	a.closing = true
+	if a.tray.data.window != 0 {
+		a.tray.notify(2) // NIM_DELETE
+	}
 	if a.hook != nil {
 		a.failure = errors.Join(a.failure, a.hook.close())
 	}
@@ -347,6 +381,11 @@ func run(diagnostics bool) (err error) {
 	if err := render(a.window, a.overlayText()); err != nil {
 		return err
 	}
+	a.tray, err = newTray(a.window)
+	if err != nil {
+		return err
+	}
+	a.tray.update(time.Now(), a.trayTip())
 	if _, err := checked(user.NewProc("SetTimer"), a.window, 1, 80, 0); err != nil {
 		return err
 	}

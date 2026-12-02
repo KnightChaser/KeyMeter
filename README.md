@@ -24,7 +24,13 @@ go build -trimpath -ldflags='-s -w -H=windowsgui' -o KeyMeter.exe ./cmd/keymeter
 Start-Process .\KeyMeter.exe
 ```
 
-첫 구현은 기본 우측 하단 오버레이, 키 누름 계수와 중복 제거, 누적값 저장과 복원을 지원합니다. 종료할 때는 실행한 Windows 세션에서 `Start-Process .\KeyMeter.exe -ArgumentList '--quit' -Wait`를 사용합니다. 트레이, 설정 창, 자동 실행은 후속 구현 범위입니다.
+알림 영역에서 KeyMeter 아이콘에 마우스를 올리면 현재 누적값과 계수 상태가 표시됩니다. 아이콘을 오른쪽 클릭하면 메뉴가 열립니다. 아이콘이 바로 보이지 않으면 숨겨진 아이콘 목록을 확인하세요.
+
+- **Hide overlay / Show overlay**는 오버레이 표시만 바꿉니다.
+- **Pause counting / Resume counting**은 계수를 멈추고 다시 시작합니다. 일시 정지 중에 누른 키는 소급해서 더하지 않습니다.
+- **Exit KeyMeter**는 최신 누적값을 저장하고 앱을 종료합니다. PowerShell에서 `Start-Process .\KeyMeter.exe -ArgumentList '--quit' -Wait`로도 종료할 수 있습니다.
+
+Explorer가 다시 시작되면 트레이 아이콘을 재등록합니다. 설정 창과 로그인 자동 실행은 후속 구현 범위입니다.
 
 상태는 `%LOCALAPPDATA%\KeyMeter\state.json`에 저장됩니다. 변경된 카운트는 약 1초마다 쓰고 정상 종료 시 마지막 값도 저장합니다. 강제 종료나 전원 차단 시 마지막 저장 이후 입력이 유실될 수 있습니다. JSON을 외부 도구에서 편집하면 큰 정수의 정밀도가 손실될 수 있습니다.
 
@@ -78,5 +84,7 @@ Win+R, Win+T, Ctrl+Esc를 테스트할 때는 모든 키를 뗀 상태에서 각
 ## Windows 검증
 
 Windows 11 Home 25H2 x64에서 기본 오버레이 창이 표시되고, 테스트용 상태 파일의 누적값으로 다시 실행하면 오른쪽 아래 위치를 유지한 채 왼쪽으로 폭이 커지는 것을 확인했습니다. 계수 중복 제거, 장치 식별, 최대값, 파일 잠금, 재시작과 백업 복구는 Go 테스트로 검증했습니다.
+
+같은 Windows 세션에서 Explorer를 실제로 재시작했습니다. KeyMeter 프로세스가 계속 실행된 상태에서 새 Explorer가 트레이 아이콘을 다시 등록했고, KeyMeter를 정상 종료하자 아이콘이 제거됐습니다. 오버레이를 숨겨도 계수가 계속되고 정지 중의 입력은 재개할 때 소급 반영되지 않는 동작은 Go 테스트로 검증했습니다.
 
 실물 키보드 검증은 별도로 수행합니다. 오버레이를 실행하고 메모장을 활성화한 뒤 문자 키를 한 번 누르고 길게 누르는 동작을 각각 확인합니다. 각 동작에서 카운트가 1씩 증가하고 포커스가 메모장에 유지되어야 합니다. 종료 명령을 실행하고 다시 시작해 누적값을 확인합니다. 여러 키보드 및 절전·잠금 경계는 [인수 테스트 표](REQUIREMENTS.md)를 따릅니다.
