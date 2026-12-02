@@ -28,7 +28,31 @@ Start-Process .\KeyMeter.exe
 
 상태는 `%LOCALAPPDATA%\KeyMeter\state.json`에 저장됩니다. 변경된 카운트는 약 1초마다 쓰고 정상 종료 시 마지막 값도 저장합니다. 강제 종료나 전원 차단 시 마지막 저장 이후 입력이 유실될 수 있습니다. JSON을 외부 도구에서 편집하면 큰 정수의 정밀도가 손실될 수 있습니다.
 
-## Raw Input 진단
+## 키 계수 알고리즘
+
+기본 경로는 Windows 저수준 키보드 훅(`WH_KEYBOARD_LL`)입니다. 콜백은 전용 OS 스레드에서 실행되고 모든 이벤트를 Windows 훅 체인에 전달합니다. 일반 눌림과 시스템 눌림에 같은 규칙을 적용합니다. Windows가 주입된 입력으로 표시한 이벤트를 제외한 뒤, 스캔 코드와 확장 키 플래그로 눌림 상태를 구분합니다. 처음 누를 때만 1을 더하고, 떼면 눌림 상태를 지웁니다. 문자 변환이나 키 이름 조회는 하지 않습니다.
+
+Raw Input은 장치별 눌림 상태를 계속 갱신합니다. 훅이 설치되지 않았거나, 훅 활동 없이 Raw Input에 새 눌림이 두 번 이상 들어오고 첫 감지부터 400 ms가 지나면 Raw Input으로 전환합니다. 필요할 때 최대 5초에 한 번 훅 설치를 재시도합니다. 재설치된 훅에서 실제 입력이 다시 관측되고 두 경로에 눌린 키가 없는 상태에서 400 ms 동안 입력이 조용하면 훅으로 돌아갑니다. 오버레이의 `Raw Input fallback`은 Raw Input 계수 중이라는 표시입니다.
+
+```mermaid
+flowchart TD
+    A["Windows 키보드 이벤트"] --> H["저수준 훅 · 전용 스레드"]
+    A --> R["Raw Input · 장치별 상태"]
+    H --> K["주입 입력 제외 · 첫 눌림만 집계"]
+    R --> D["장치별 첫 눌림 집계 · 훅 활동 감시"]
+    K --> M{"현재 계수 경로"}
+    D --> M
+    M -->|"훅 사용 중"| HC["훅의 새 눌림만 반영"]
+    M -->|"Raw Input 대체 중"| RC["Raw Input의 새 눌림만 반영"]
+    HC --> T["누적값 · 오버레이 · 저장"]
+    RC --> T
+    HC -.->|"훅 설치 실패 또는 활동 중단 의심"| RC
+    RC -.->|"훅 재설치 · 입력 확인 · 유휴 경계"| HC
+```
+
+두 경로를 동시에 합산하지 않습니다. 전환 전에 대기 경로에 쌓인 이벤트는 소급해서 더하지 않으므로, 장애 감지 전이나 전환 경계의 입력은 일부 누락될 수 있습니다. Windows는 지연된 훅을 알림 없이 제거할 수 있어 Raw Input의 새 눌림으로 간접 감지합니다. 훅에는 장치 식별자가 없어 여러 키보드에서 같은 키를 겹쳐 누르는 경우는 자동 반복과 구분하기 어렵습니다. [LowLevelKeyboardProc](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc), [KBDLLHOOKSTRUCT](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-kbdllhookstruct), [RAWINPUTHEADER](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawinputheader)
+
+## 입력 진단
 
 실행 중인 KeyMeter를 종료한 뒤 저장소 루트에서 실행합니다.
 
@@ -45,11 +69,11 @@ Start-Process .\KeyMeter.exe
 | `Format` | 읽었지만 크기 또는 데이터 종류가 키보드 Raw Input 형식과 일치하지 않은 건수. |
 | `Raw` | 정상적으로 읽은 키보드 눌림 이벤트 수. 필터링 전이며 자동 반복을 포함합니다. |
 | `Hook` | 저수준 키보드 훅의 눌림 이벤트 수. 자동 반복과 소프트웨어로 생성된 눌림도 포함할 수 있습니다. |
-| `Counted` | Raw Input으로 실제 누적값이 증가한 횟수. |
+| `Counted` | 현재 계수 경로에서 실제 누적값이 증가한 횟수. `Source`에 현재 경로를 표시합니다. |
 
-진단 수치는 프로세스를 다시 시작하면 0이 되며 저장되지 않습니다. 훅은 진단 모드에서만 실행되고 이벤트의 키 데이터에 접근하지 않습니다. 실제 누적값에는 기존 Raw Input 계수만 반영됩니다.
+진단 수치는 프로세스를 다시 시작하면 0이 되며 저장되지 않습니다. 눌림 상태는 반복 제거에 필요한 동안만 메모리에 유지하고, 키 코드·이름·입력 내용은 파일이나 로그에 기록하지 않습니다.
 
-Win+R, Win+T, Ctrl+Esc를 테스트할 때는 모든 키를 뗀 상태에서 각 단축키 직전과 직후의 여섯 값 차이를 비교합니다. 두 키를 뗀 뒤, 열린 창을 닫거나 다른 키를 누르기 전에 직후 값을 확인합니다. `Hook +2 / Raw +1`이고 `Read errors`와 `Format`이 그대로라면, 훅에는 눌림 두 개가 도달했고 Raw Input 경로에서 정상적으로 읽힌 눌림은 하나였다는 뜻입니다. `WM_INPUT`에는 뗌 이벤트도 포함되므로 `Raw`나 `Hook`과 직접 일치할 필요가 없습니다.
+Win+R, Win+T, Ctrl+Esc를 테스트할 때는 모든 키를 뗀 상태에서 각 단축키 직전과 직후의 값 차이를 비교합니다. 두 키를 뗀 뒤, 열린 창을 닫거나 다른 키를 누르기 전에 직후 값을 확인합니다. `Source: Hook`에서 두 물리 키를 새로 누르면 `Counted`가 2 증가하는 것이 기대 결과입니다. `Hook +2 / Raw +1`이고 `Read errors`와 `Format`이 그대로라면, 훅에는 눌림 두 개가 도달했고 Raw Input 경로에서 정상적으로 읽힌 눌림은 하나였다는 뜻입니다. `WM_INPUT`에는 뗌 이벤트도 포함되므로 `Raw`나 `Hook`과 직접 일치할 필요가 없습니다.
 
 ## Windows 검증
 

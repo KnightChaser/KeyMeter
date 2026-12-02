@@ -40,6 +40,7 @@ KeyMeter는 Windows에서 키보드의 누적 입력 횟수를 측정하여 화�
 | A를 열 번 누르고 떼기 | 10 |
 | A를 10초 동안 계속 누르기 | 1 |
 | Ctrl+C (두 키 모두 별도로 누름) | 2 |
+| Win+R, Win+T, Ctrl+Esc (두 키 모두 새로 누름) | 각각 2 (훅이 두 눌림을 모두 전달하는 경우) |
 | Ctrl+Shift+Esc (세 키 모두 별도로 누름) | 3 |
 | Shift를 누른 채 A를 세 번 누르기 | 4 |
 | Enter, Space, Backspace, 방향키 각각 한 번 | 각각 1 |
@@ -51,8 +52,8 @@ KeyMeter는 Windows에서 키보드의 누적 입력 횟수를 측정하여 화�
 
 ### 3.2 입력 처리
 
-- Windows Raw Input API를 우선 사용한다. 일반 키보드의 Generic Desktop usage page 0x01, usage 0x06을 `RIDEV_INPUTSINK`와 함께 등록해 백그라운드에서도 `WM_INPUT`을 수신한다. 가능하면 `RIDEV_DEVNOTIFY` 및 장치 변경 이벤트도 사용한다.
-- `GetRawInputData` 등 공식 API로 입력을 처리한다. 현재 눌린 키 상태를 일시적으로 메모리에 유지하여 반복 입력을 제외한다. 장치별 식별자와 scan code/extended flag 등의 일시적 조합을 고려하여 다중 키보드, 좌우 modifier 및 특수 키를 올바르게 구분한다.
+- 셸 단축키 수신을 위해 전용 메시지 스레드의 `WH_KEYBOARD_LL`을 기본 계수 경로로 사용한다. 일반 키보드의 Generic Desktop usage page 0x01, usage 0x06을 `RIDEV_INPUTSINK` 및 `RIDEV_DEVNOTIFY`와 함께 등록해 Raw Input을 감시와 대체 계수에 사용한다. 두 경로의 입력을 동시에 누적하지 않는다.
+- 스캔 코드와 확장 키 플래그를 이용해 현재 눌림 상태만 메모리에 유지하며 자동 반복을 제외한다. Raw Input은 장치별로 눌림을 구분한다. 훅에는 장치 식별자가 없으므로 T05의 같은 키 동시 누름은 훅 경로에서 정확도를 보장할 수 없다.
 - 키를 떼면 해당 키 상태를 제거한다. 장치 제거 시 해당 장치 상태를 제거한다. 절전 복귀, 세션 잠금/해제, 계수 재개 등 입력 상태가 끊길 수 있는 상황에서는 상태를 재동기화하거나 초기화한다. 경계 시점에 누르고 있던 키의 계수는 완전한 정확성을 보장하기 어려우므로 제한 사항을 명시한다.
 - 일반적인 키 이벤트를 소비하거나 차단하지 않으며, 다른 프로그램의 입력 동작을 변경하지 않는다. `RIDEV_NOLEGACY`는 사용하지 않는다.
 - 소프트웨어가 생성한 입력과 물리 입력을 모든 경우에 완전히 구분한다고 주장하지 않는다. Fn 키, 특수 미디어 키, 펌웨어 내부 동작 등 OS가 일반 키보드 입력으로 제공하지 않는 이벤트는 MVP 범위 밖이다.
@@ -211,7 +212,7 @@ Windows 사용자별 `%LOCALAPPDATA%\KeyMeter\`를 사용한다. 실행 파일�
 |---|---|
 | 언어 | Go (개발 환경에 설치된 안정 버전; go.mod에 최소 버전 명시) |
 | Win32 연동 | `golang.org/x/sys/windows` 및 필요한 native API 래퍼 |
-| 입력 수신 | Raw Input (`RegisterRawInputDevices`, `WM_INPUT`) |
+| 입력 수신 | `WH_KEYBOARD_LL` 기본, Raw Input 감시 및 대체 (`RegisterRawInputDevices`, `WM_INPUT`) |
 | 윈도우 | Win32 native window, GDI 등 적절한 네이티브 렌더링 |
 | 오버레이 | `WS_EX_LAYERED`, `WS_EX_TOOLWINDOW`, `WS_EX_NOACTIVATE`, 설정에 따른 topmost / click-through |
 | 트레이 | `Shell_NotifyIconW` |
@@ -282,7 +283,7 @@ KeyMeter는 사용자의 명시적인 실행 및 설정에 따라 동작하는 �
 | T01 | 첫 실행 | 누적값 0, 주 모니터 우측 하단 표시, 트레이 접근 가능 |
 | T02 | 일반 앱에서 10번 키 누르기 | 정확히 10 증가, 앱 포커스 유지 |
 | T03 | 키를 길게 누르기 | 자동 반복과 관계없이 1 증가 |
-| T04 | modifier / 복합 키 | Ctrl+C 등 각 실제 누름에 대응하는 수만큼 증가 |
+| T04 | modifier / 복합 키 | Ctrl+C, Win+R, Win+T, Ctrl+Esc 등 각 실제 누름에 대응하는 수만큼 증가 |
 | T05 | 키보드 두 대 | 동시/교차 입력 및 장치 분리 후 정상 계수 |
 | T06 | 마우스만 조작 | 누적값 불변 |
 | T07 | 일시 정지 및 재개 | 정지 중 입력 미계수, 재개 후 정상 계수 |
