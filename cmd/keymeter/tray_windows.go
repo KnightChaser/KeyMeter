@@ -9,10 +9,11 @@ import (
 )
 
 const (
-	wmTray      = 0x8004
-	trayOverlay = 1
-	trayPause   = 2
-	trayExit    = 3
+	wmTray       = 0x8004
+	trayOverlay  = 1
+	trayPause    = 2
+	trayExit     = 3
+	traySettings = 4
 )
 
 type notifyIconData struct {
@@ -122,7 +123,7 @@ func (a *app) trayMenu(pos point) (uintptr, error) {
 	for _, item := range []struct {
 		id    uintptr
 		label string
-	}{{trayOverlay, visibility}, {trayPause, counting}, {trayExit, "Exit KeyMeter"}} {
+	}{{traySettings, "Settings…"}, {trayOverlay, visibility}, {trayPause, counting}, {trayExit, "Exit KeyMeter"}} {
 		if _, err := checked(appendMenu, menu, 0, item.id, uintptr(unsafe.Pointer(wide(item.label)))); err != nil {
 			return 0, err
 		}
@@ -136,10 +137,14 @@ func (a *app) trayMenu(pos point) (uintptr, error) {
 
 func (a *app) trayCommand(command uintptr) {
 	switch command {
+	case traySettings:
+		if err := a.showSettings(); err != nil {
+			notice(a.window, err.Error(), 0x30)
+		}
 	case trayOverlay:
 		a.overlayHidden = !a.overlayHidden
 		show := uintptr(4) // SW_SHOWNOACTIVATE
-		if a.overlayHidden {
+		if a.overlayHidden && a.settings == nil {
 			show = 0
 		}
 		user.NewProc("ShowWindow").Call(a.window, show)

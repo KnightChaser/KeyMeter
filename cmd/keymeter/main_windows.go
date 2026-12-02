@@ -76,6 +76,12 @@ type app struct {
 	hook                                  *keyboardHook
 	hookPresses                           uint64
 	tray                                  trayIcon
+	applied                               preferences
+	preview                               *preferences
+	preferencesPath                       string
+	settings                              *settingsWindow
+	settingsClassRegistered               bool
+	screens                               []monitor
 	overlayHidden, paused, pauseRequested bool
 }
 
@@ -201,10 +207,29 @@ func (a *app) overlayText() string {
 			"  |  Hook " + formatCount(a.hookPresses) + "  |  Counted " + formatCount(a.total-a.initialTotal) +
 			"\nSource: " + source
 	}
-	if !a.router.useHook {
-		return formatCount(a.total) + "\nRaw Input fallback"
+	count := formatCount(a.total)
+	if !a.currentPreferences().GroupDigits {
+		count = fmt.Sprintf("%d", a.total)
 	}
-	return formatCount(a.total)
+	if !a.router.useHook {
+		return count + "\nRaw Input fallback"
+	}
+	return count
+}
+
+func (a *app) currentPreferences() preferences {
+	if a.preview != nil {
+		return *a.preview
+	}
+	return a.applied
+}
+
+func (a *app) renderOverlay() error {
+	p := a.currentPreferences()
+	if err := applyOverlayStyle(a.window, p); err != nil {
+		return err
+	}
+	return render(a.window, a.overlayText(), p, pickMonitor(a.screens, p.Monitor))
 }
 
 func (a *app) windowProc(window, msg, wparam, lparam uintptr) uintptr {
@@ -215,6 +240,11 @@ func (a *app) windowProc(window, msg, wparam, lparam uintptr) uintptr {
 		return 0
 	}
 	switch msg {
+	case 0x0111: // WM_COMMAND from the tray menu.
+		if !a.closing && wparam >= trayOverlay && wparam <= traySettings && lparam == 0 {
+			a.trayCommand(wparam)
+			return 0
+		}
 	case wmTray:
 		const wmContextMenu = 0x007b
 		if !a.closing && a.tray.registered && uint16(lparam) == wmContextMenu && uint16(lparam>>16) == 1 {
@@ -226,7 +256,7 @@ func (a *app) windowProc(window, msg, wparam, lparam uintptr) uintptr {
 			if err != nil {
 				notice(window, err.Error(), 0x30)
 			} else if command != 0 {
-				a.trayCommand(command)
+				user.NewProc("PostMessageW").Call(window, 0x0111, command, 0)
 			}
 		}
 		return 0
@@ -250,7 +280,18 @@ func (a *app) windowProc(window, msg, wparam, lparam uintptr) uintptr {
 			clear(a.rawCounter.down)
 			a.resetHookState()
 		}
-	case wmDisplayChange, wmSettingChange, wmDPIChanged:
+	case wmDisplayChange, wmSettingChange:
+		if screens, err := monitors(); err == nil {
+			a.screens = screens
+			if s := a.settings; s != nil && !s.filling {
+				index := s.selected(setMonitor)
+				if index >= 0 && index < len(s.monitorIDs) {
+					s.fillMonitors(screens, s.monitorIDs[index])
+				}
+			}
+		}
+		a.dirty = true
+	case wmDPIChanged:
 		a.dirty = true
 	case wmTimer:
 		if a.closing {
@@ -262,9 +303,9 @@ func (a *app) windowProc(window, msg, wparam, lparam uintptr) uintptr {
 		if !now.Before(a.tray.nextUpdate) {
 			a.tray.update(now, a.trayTip())
 		}
-		if a.dirty && !a.overlayHidden {
+		if a.dirty && (!a.overlayHidden || a.settings != nil) {
 			a.dirty = false
-			if err := render(window, a.overlayText()); err != nil {
+			if err := a.renderOverlay(); err != nil {
 				a.failure = err
 				a.exit(window)
 				return 0
@@ -307,6 +348,9 @@ func (a *app) exit(window uintptr) {
 		return
 	}
 	a.closing = true
+	if a.settings != nil {
+		user.NewProc("DestroyWindow").Call(a.settings.window)
+	}
 	if a.tray.data.window != 0 {
 		a.tray.notify(2) // NIM_DELETE
 	}
@@ -343,6 +387,13 @@ func run(diagnostics bool) (err error) {
 	a := app{store: s, rawCounter: counter{down: make(map[key]struct{})}, total: s.last, initialTotal: s.last, diagnostics: diagnostics}
 	go s.run()
 	defer func() { err = errors.Join(err, s.close()) }()
+	a.preferencesPath = filepath.Join(local, "KeyMeter", "config.json")
+	var preferencesErr error
+	a.applied, preferencesErr = loadPreferences(a.preferencesPath)
+	a.screens, err = monitors()
+	if err != nil {
+		return err
+	}
 
 	instance, err := checked(kernel.NewProc("GetModuleHandleW"), 0)
 	if err != nil {
@@ -378,7 +429,7 @@ func run(diagnostics bool) (err error) {
 		a.router.useHook = hook.installed.Load()
 		a.router.nextRetry = time.Now().Add(hookRetryInterval)
 	}
-	if err := render(a.window, a.overlayText()); err != nil {
+	if err := a.renderOverlay(); err != nil {
 		return err
 	}
 	a.tray, err = newTray(a.window)
@@ -390,6 +441,9 @@ func run(diagnostics bool) (err error) {
 		return err
 	}
 	user.NewProc("ShowWindow").Call(a.window, 4)
+	if preferencesErr != nil {
+		notice(a.window, preferencesErr.Error()+"\nUsing default settings.", 0x30)
+	}
 	if recovered {
 		notice(a.window, "The previous count was recovered from the backup.", 0x30)
 	}
@@ -407,6 +461,12 @@ func run(diagnostics bool) (err error) {
 			return fmt.Errorf("GetMessageW failed: %v", callErr)
 		case 0:
 			return a.failure
+		}
+		if a.settings != nil {
+			handled, _, _ := user.NewProc("IsDialogMessageW").Call(a.settings.window, uintptr(unsafe.Pointer(&msg)))
+			if handled != 0 {
+				continue
+			}
 		}
 		translate.Call(uintptr(unsafe.Pointer(&msg)))
 		dispatch.Call(uintptr(unsafe.Pointer(&msg)))

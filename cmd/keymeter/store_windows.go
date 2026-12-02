@@ -77,12 +77,16 @@ func openStore(dir string) (*store, error) {
 }
 
 func writeCount(path string, total uint64) error {
-	f, err := os.CreateTemp(filepath.Dir(path), "state-*.tmp")
+	return writeJSON(path, diskState{Version: 1, Total: &total})
+}
+
+func writeJSON(path string, value any) error {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+"-*.tmp")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(diskState{Version: 1, Total: &total})
+	err = json.NewEncoder(f).Encode(value)
 	if err == nil {
 		err = f.Sync()
 	}
