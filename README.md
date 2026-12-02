@@ -10,6 +10,8 @@ KeyMeter keeps a lifetime count of key presses and displays it in a desktop over
 
 On Windows 11 x64, open `KeyMeter.exe` from the folder where you want to keep it. The prebuilt executable runs without installing Go. Look for the mint keyboard icon in the Windows notification area, including the hidden-icons menu. Hover over it to see the current count and status. Right-click to open the menu.
 
+![KeyMeter in action: the Windows tray menu and a labeled overlay showing 6,432 key presses](assets/keymeter-in-action.png)
+
 | Menu item | What it does |
 | --- | --- |
 | **Settings…** | Customize the overlay or enable startup at sign-in. |
