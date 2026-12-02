@@ -61,14 +61,17 @@ type rawKeyboard struct {
 }
 
 type app struct {
-	window                     uintptr
-	count                      counter
-	store                      *store
-	dirty, saveFailed, closing bool
-	sessionRegistered          bool
-	failure                    error
-	diagnostics                bool
-	rawPresses, countedPresses uint64
+	window                              uintptr
+	count                               counter
+	store                               *store
+	dirty, saveFailed, closing          bool
+	sessionRegistered                   bool
+	failure                             error
+	diagnostics                         bool
+	rawPresses, countedPresses          uint64
+	rawMessages, readErrors, invalidRaw uint64
+	hook                                *diagnosticHook
+	hookPresses                         uint64
 }
 
 var defWindowProc = user.NewProc("DefWindowProcW")
@@ -76,11 +79,28 @@ var readRawInput = user.NewProc("GetRawInputData")
 var wts = syscall.NewLazyDLL("wtsapi32.dll")
 
 func (a *app) raw(lparam uintptr) {
+	if a.diagnostics {
+		a.rawMessages++
+		a.dirty = true
+	}
 	var input rawKeyboard
 	size := uint32(unsafe.Sizeof(input))
 	n, _, _ := readRawInput.Call(lparam, 0x10000003, uintptr(unsafe.Pointer(&input)), uintptr(unsafe.Pointer(&size)), unsafe.Offsetof(input.scan))
+	a.handleRawResult(n, input)
+}
+
+func (a *app) handleRawResult(n uintptr, input rawKeyboard) {
+	if uint32(n) == ^uint32(0) {
+		if a.diagnostics {
+			a.readErrors++
+		}
+		return
+	}
 	const keyboardBytes = unsafe.Offsetof(input.extra) + unsafe.Sizeof(input.extra)
 	if n < keyboardBytes || n > unsafe.Sizeof(input) || input.kind != 1 {
+		if a.diagnostics {
+			a.invalidRaw++
+		}
 		return
 	}
 	a.handleKeyboard(input)
@@ -117,7 +137,9 @@ func (a *app) handleKeyboard(input rawKeyboard) {
 
 func (a *app) overlayText() string {
 	if a.diagnostics {
-		return "Raw " + formatCount(a.rawPresses) + "  |  Counted " + formatCount(a.countedPresses)
+		return "WM_INPUT " + formatCount(a.rawMessages) + "  |  Read errors " + formatCount(a.readErrors) +
+			"  |  Format " + formatCount(a.invalidRaw) + "\nRaw " + formatCount(a.rawPresses) +
+			"  |  Hook " + formatCount(a.hookPresses) + "  |  Counted " + formatCount(a.countedPresses)
 	}
 	return formatCount(a.count.total)
 }
@@ -146,6 +168,12 @@ func (a *app) windowProc(window, msg, wparam, lparam uintptr) uintptr {
 	case wmTimer:
 		if a.closing {
 			return 0
+		}
+		if a.hook != nil {
+			if presses := a.hook.presses.Load(); presses != a.hookPresses {
+				a.hookPresses = presses
+				a.dirty = true
+			}
 		}
 		if a.dirty {
 			a.dirty = false
@@ -243,6 +271,14 @@ func run(diagnostics bool) (err error) {
 	device := rawDevice{page: 1, usage: 6, flags: 0x100 | 0x2000, window: a.window}
 	if _, err := checked(user.NewProc("RegisterRawInputDevices"), uintptr(unsafe.Pointer(&device)), 1, unsafe.Sizeof(device)); err != nil {
 		return err
+	}
+	if diagnostics {
+		hook, hookErr := startDiagnosticHook()
+		if hookErr != nil {
+			return fmt.Errorf("start diagnostic keyboard hook: %w", hookErr)
+		}
+		a.hook = hook
+		defer func() { err = errors.Join(err, hook.close()) }()
 	}
 	if err := render(a.window, a.overlayText()); err != nil {
 		return err

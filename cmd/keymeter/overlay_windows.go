@@ -59,11 +59,13 @@ func render(window uintptr, text string) error {
 	defer selectObject.Call(dc, oldFont)
 
 	chars := wide(text)
-	var extent point
-	if _, err := checked(gdi.NewProc("GetTextExtentPoint32W"), dc, uintptr(unsafe.Pointer(chars)), uintptr(len(text)), uintptr(unsafe.Pointer(&extent))); err != nil {
+	const dtRight, dtNoPrefix, dtCalcRect = 0x0002, 0x0800, 0x0400
+	drawText := user.NewProc("DrawTextW")
+	var extent rect
+	if _, err := checked(drawText, dc, uintptr(unsafe.Pointer(chars)), uintptr(len(text)), uintptr(unsafe.Pointer(&extent)), dtCalcRect|dtNoPrefix); err != nil {
 		return err
 	}
-	size := point{extent.x + 2*padding, extent.y + 2*padding}
+	size := point{extent.right + 2*padding, extent.bottom + 2*padding}
 	info := bitmapInfo{size: 40, width: size.x, height: -size.y, planes: 1, bits: 32}
 	var bits unsafe.Pointer
 	bitmap, err := checked(gdi.NewProc("CreateDIBSection"), dc, uintptr(unsafe.Pointer(&info)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
@@ -81,7 +83,8 @@ func render(window uintptr, text string) error {
 	clear(pixels)
 	gdi.NewProc("SetTextColor").Call(dc, 0xFFFFFF)
 	gdi.NewProc("SetBkMode").Call(dc, 1)
-	if _, err := checked(gdi.NewProc("TextOutW"), dc, uintptr(padding), uintptr(padding), uintptr(unsafe.Pointer(chars)), uintptr(len(text))); err != nil {
+	textArea := rect{padding, padding, size.x - padding, size.y - padding}
+	if _, err := checked(drawText, dc, uintptr(unsafe.Pointer(chars)), uintptr(len(text)), uintptr(unsafe.Pointer(&textArea)), dtRight|dtNoPrefix); err != nil {
 		return err
 	}
 	if _, err := checked(gdi.NewProc("GdiFlush")); err != nil {
