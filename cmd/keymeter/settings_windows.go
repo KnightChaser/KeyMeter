@@ -36,6 +36,7 @@ const (
 	setOK
 	setCancel
 	setStartup
+	setLabel
 )
 
 var (
@@ -67,7 +68,8 @@ func (a *app) showSettings() error {
 	}
 	if !a.settingsClassRegistered {
 		cursor, _, _ := user.NewProc("LoadCursorW").Call(0, 32512)
-		wc := windowClass{callback: syscall.NewCallback(a.settingsProc), instance: instance, cursor: cursor, brush: 6, name: wide(settingsClass)}
+		icon, _, _ := user.NewProc("LoadIconW").Call(instance, 101)
+		wc := windowClass{callback: syscall.NewCallback(a.settingsProc), instance: instance, icon: icon, cursor: cursor, brush: 6, name: wide(settingsClass)}
 		if _, err := checked(user.NewProc("RegisterClassW"), uintptr(unsafe.Pointer(&wc))); err != nil {
 			return err
 		}
@@ -80,7 +82,7 @@ func (a *app) showSettings() error {
 	screen := pickMonitor(list, "")
 	dpi := screen.dpi()
 	const style = 0x00ca0000 // Caption, system menu, minimize box.
-	bounds := rect{right: scaleDIP(550, dpi), bottom: scaleDIP(446, dpi)}
+	bounds := rect{right: scaleDIP(550, dpi), bottom: scaleDIP(474, dpi)}
 	if _, err := checked(user.NewProc("AdjustWindowRectExForDpi"), uintptr(unsafe.Pointer(&bounds)), style, 0, 0, dpi); err != nil {
 		return err
 	}
@@ -153,11 +155,13 @@ func (s *settingsWindow) build() error {
 		{0, "STATIC", "Margin X", 20, 327, 138, 22, 0}, {setMarginX, "EDIT", "", 160, 322, 80, 26, edit},
 		{0, "STATIC", "Margin Y", 280, 327, 100, 22, 0}, {setMarginY, "EDIT", "", 385, 322, 144, 26, edit},
 		{setStartup, "BUTTON", "Start KeyMeter when I sign in to Windows", 20, 351, 509, 24, check},
-		{0, "STATIC", "Changes preview on the overlay. Layout dimensions use DIPs.", 20, 383, 510, 22, 0},
-		{setDefaults, "BUTTON", "Restore defaults", 20, 408, 135, 28, button},
-		{setApply, "BUTTON", "Apply", 270, 408, 80, 28, button},
-		{setOK, "BUTTON", "OK", 358, 408, 80, 28, button | 1},
-		{setCancel, "BUTTON", "Cancel", 446, 408, 83, 28, button},
+		{0, "STATIC", "Overlay label (optional)", 20, 384, 160, 22, 0},
+		{setLabel, "EDIT", "", 185, 379, 344, 26, edit},
+		{0, "STATIC", "Changes preview on the overlay. Layout dimensions use DIPs.", 20, 410, 510, 22, 0},
+		{setDefaults, "BUTTON", "Restore defaults", 20, 436, 135, 28, button},
+		{setApply, "BUTTON", "Apply", 270, 436, 80, 28, button},
+		{setOK, "BUTTON", "OK", 358, 436, 80, 28, button | 1},
+		{setCancel, "BUTTON", "Cancel", 446, 436, 83, 28, button},
 	}
 	for _, spec := range items {
 		ex := uintptr(0)
@@ -183,7 +187,7 @@ func (s *settingsWindow) setText(id int, value string) {
 }
 
 func (s *settingsWindow) text(id int) string {
-	var buf [128]uint16
+	var buf [162]uint16
 	n, _, _ := user.NewProc("GetWindowTextW").Call(s.controls[id], uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 	return syscall.UTF16ToString(buf[:n])
 }
@@ -206,6 +210,7 @@ func (s *settingsWindow) fill(p preferences, list []monitor) {
 	s.filling = true
 	defer func() { s.filling = false }()
 	s.fontName = p.Font
+	s.setText(setLabel, p.Label)
 	s.setText(setFont, p.Font+"…")
 	for id, value := range map[int]int{setSize: p.Size, setOpacity: p.Opacity, setBGOpacity: p.BackgroundOpacity,
 		setRadius: p.Radius, setPadding: p.Padding, setMarginX: p.MarginX, setMarginY: p.MarginY} {
@@ -256,7 +261,7 @@ func (s *settingsWindow) checked(id int) bool {
 }
 
 func (s *settingsWindow) read() (preferences, error) {
-	p := preferences{Version: 1, Font: s.fontName, Background: s.checked(setBackground),
+	p := preferences{Version: 1, Font: s.fontName, Label: strings.TrimSpace(s.text(setLabel)), Background: s.checked(setBackground),
 		GroupDigits: s.checked(setGroup), Topmost: s.checked(setTopmost), ClickThrough: s.checked(setClick)}
 	for id, field := range map[int]*int{setSize: &p.Size, setOpacity: &p.Opacity, setBGOpacity: &p.BackgroundOpacity,
 		setRadius: &p.Radius, setPadding: &p.Padding, setMarginX: &p.MarginX, setMarginY: &p.MarginY} {

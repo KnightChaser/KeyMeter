@@ -10,6 +10,7 @@ import (
 )
 
 type preferences struct {
+	Label                                          string `json:"label,omitempty"`
 	Version                                        int
 	Font                                           string
 	Size, Weight                                   int
@@ -28,6 +29,9 @@ func defaultPreferences() preferences {
 }
 
 func (p preferences) validate() error {
+	if len([]rune(p.Label)) > 80 || strings.ContainsAny(p.Label, "\x00\r\n") {
+		return errors.New("the overlay label must be a single line of at most 80 characters")
+	}
 	if p.Version != 1 || strings.TrimSpace(p.Font) == "" || strings.ContainsRune(p.Font, 0) || len(utf16.Encode([]rune(p.Font))) > 31 ||
 		p.Size < 8 || p.Size > 96 || p.Weight < 1 || p.Weight > 1000 ||
 		p.TextColor > 0xffffff || p.BackgroundColor > 0xffffff ||

@@ -51,14 +51,37 @@ func render(window uintptr, text string, p preferences, screen monitor) error {
 	}
 	defer selectObject.Call(dc, oldFont)
 
-	chars := wide(text)
 	const dtRight, dtNoPrefix, dtCalcRect = 0x0002, 0x0800, 0x0400
 	drawText := user.NewProc("DrawTextW")
-	var extent rect
-	if _, err := checked(drawText, dc, uintptr(unsafe.Pointer(chars)), uintptr(len(text)), uintptr(unsafe.Pointer(&extent)), dtCalcRect|dtNoPrefix); err != nil {
+	draw := func(value string, area *rect, flags uintptr) error {
+		_, err := checked(drawText, dc, uintptr(unsafe.Pointer(wide(value))), ^uintptr(0),
+			uintptr(unsafe.Pointer(area)), flags|dtNoPrefix)
 		return err
 	}
-	size := point{min(extent.right+2*padding, area.right-area.left), min(extent.bottom+2*padding, area.bottom-area.top)}
+	var extent rect
+	if err := draw(text, &extent, dtCalcRect); err != nil {
+		return err
+	}
+	var labelExtent rect
+	var labelFont uintptr
+	var gap int32
+	if p.Label != "" {
+		labelHeight := max(1, -fontHeight*55/100)
+		labelFont, err = checked(gdi.NewProc("CreateFontW"), uintptr(-labelHeight), 0, 0, 0,
+			400, 0, 0, 0, 1, 0, 0, 4, 0, uintptr(unsafe.Pointer(wide(p.Font))))
+		if err != nil {
+			return err
+		}
+		defer deleteObject.Call(labelFont)
+		selectObject.Call(dc, labelFont)
+		err = draw(p.Label, &labelExtent, dtCalcRect|0x20)
+		selectObject.Call(dc, font)
+		if err != nil {
+			return err
+		}
+		gap = scaleDIP(3, dpi)
+	}
+	size := point{min(max(extent.right, labelExtent.right)+2*padding, area.right-area.left), min(extent.bottom+labelExtent.bottom+gap+2*padding, area.bottom-area.top)}
 	if size.x <= 0 || size.y <= 0 {
 		return nil
 	}
@@ -84,7 +107,17 @@ func render(window uintptr, text string, p preferences, screen monitor) error {
 	if p.Anchor&1 != 0 {
 		alignment = 0
 	}
-	if _, err := checked(drawText, dc, uintptr(unsafe.Pointer(chars)), uintptr(len(text)), uintptr(unsafe.Pointer(&textArea)), alignment|dtNoPrefix|0x8000); err != nil {
+	if labelFont != 0 {
+		labelArea := rect{textArea.left, textArea.top, textArea.right, min(textArea.bottom, textArea.top+labelExtent.bottom)}
+		selectObject.Call(dc, labelFont)
+		err := draw(p.Label, &labelArea, alignment|0x8020)
+		selectObject.Call(dc, font)
+		if err != nil {
+			return err
+		}
+		textArea.top += labelExtent.bottom + gap
+	}
+	if err := draw(text, &textArea, alignment|0x8000); err != nil {
 		return err
 	}
 	if _, err := checked(gdi.NewProc("GdiFlush")); err != nil {

@@ -34,6 +34,7 @@ func TestPreferencesRoundTripAndRecovery(t *testing.T) {
 
 func TestOverlayGeometryAndAlpha(t *testing.T) {
 	p := defaultPreferences()
+	p.Label = "Total key press count · 누적"
 	area := rect{-1920, 0, 0, 1040}
 	size := point{100, 40}
 	if got := overlayPosition(area, size, p, 144); got != (point{-124, 976}) {
